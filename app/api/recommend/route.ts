@@ -4,13 +4,9 @@ import { headers } from "next/headers";
 
 const client = new Anthropic();
 
-// In-memory rate limiter: { ip -> [timestamp, ...] }
-// Works for single-instance deployments (Vercel serverless functions share nothing across instances,
-// but each instance still limits bursts). For multi-instance, swap Map for Redis.
 const rateLimitMap = new Map<string, number[]>();
-
-const WINDOW_MS = 60 * 60 * 1000; // 1 hour
-const MAX_REQUESTS = 5;            // per IP per hour
+const WINDOW_MS = 60 * 60 * 1000;
+const MAX_REQUESTS = 5;
 
 function isRateLimited(ip: string): { limited: boolean; retryAfterSecs: number } {
   const now = Date.now();
@@ -26,7 +22,6 @@ function isRateLimited(ip: string): { limited: boolean; retryAfterSecs: number }
   timestamps.push(now);
   rateLimitMap.set(ip, timestamps);
 
-  // Prevent unbounded map growth: evict IPs not seen in 2 hours
   if (rateLimitMap.size > 10_000) {
     const cutoff = now - WINDOW_MS * 2;
     for (const [key, times] of rateLimitMap) {
@@ -37,27 +32,18 @@ function isRateLimited(ip: string): { limited: boolean; retryAfterSecs: number }
   return { limited: false, retryAfterSecs: 0 };
 }
 
-function getClientIp(req: Request, headersList: Awaited<ReturnType<typeof headers>>): string {
-  // Trust Vercel / common proxy headers first, fall back to a placeholder
-  return (
-    headersList.get("x-forwarded-for")?.split(",")[0].trim() ||
-    headersList.get("x-real-ip") ||
-    "unknown"
-  );
-}
-
 export async function POST(req: Request) {
   const headersList = await headers();
-  const ip = getClientIp(req, headersList);
-  const { limited, retryAfterSecs } = isRateLimited(ip);
+  const ip =
+    headersList.get("x-forwarded-for")?.split(",")[0].trim() ||
+    headersList.get("x-real-ip") ||
+    "unknown";
 
+  const { limited, retryAfterSecs } = isRateLimited(ip);
   if (limited) {
     return Response.json(
       { error: `Rate limit reached. Try again in ${Math.ceil(retryAfterSecs / 60)} minute(s).` },
-      {
-        status: 429,
-        headers: { "Retry-After": String(retryAfterSecs) },
-      }
+      { status: 429, headers: { "Retry-After": String(retryAfterSecs) } }
     );
   }
 
@@ -106,34 +92,23 @@ Respond ONLY with a valid JSON array. No other text. Example format:
 Order by score descending. Make recommendations specific to ${locationDescription} — use real local knowledge.`;
 
   try {
-    const stream = await client.messages.stream({
+    const response = await client.messages.create({
       model: "claude-opus-4-6",
       max_tokens: 4000,
       thinking: { type: "adaptive" },
       messages: [{ role: "user", content: prompt }],
     });
 
-    const encoder = new TextEncoder();
-    const readable = new ReadableStream({
-      async start(controller) {
-        for await (const event of stream) {
-          if (
-            event.type === "content_block_delta" &&
-            event.delta.type === "text_delta"
-          ) {
-            controller.enqueue(encoder.encode(event.delta.text));
-          }
-        }
-        controller.close();
-      },
-    });
+    const textBlock = response.content.find((b) => b.type === "text");
+    if (!textBlock || textBlock.type !== "text") {
+      throw new Error("No text in response");
+    }
 
-    return new Response(readable, {
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "no-cache",
-      },
-    });
+    const jsonMatch = textBlock.text.match(/\[[\s\S]*\]/);
+    if (!jsonMatch) throw new Error("Could not parse JSON from response");
+
+    const recommendations = JSON.parse(jsonMatch[0]);
+    return Response.json({ recommendations });
   } catch (error) {
     console.error("Claude API error:", error);
     return Response.json({ error: "Failed to generate recommendations" }, { status: 500 });

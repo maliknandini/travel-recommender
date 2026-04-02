@@ -9,7 +9,6 @@ export default function ResultsPage() {
   const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [streamText, setStreamText] = useState("");
   const [location, setLocation] = useState<LocationInfo | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
   const hasFetched = useRef(false);
@@ -46,28 +45,10 @@ export default function ResultsPage() {
           throw new Error(error ?? "Too many requests. Please try again later.");
         }
         if (!res.ok) throw new Error("API request failed");
-        if (!res.body) throw new Error("No response body");
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let accumulated = "";
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const chunk = decoder.decode(value, { stream: true });
-          accumulated += chunk;
-          setStreamText(accumulated);
-        }
-
-        // Parse the JSON from the accumulated text
-        const jsonMatch = accumulated.match(/\[[\s\S]*\]/);
-        if (jsonMatch) {
-          const parsed: Recommendation[] = JSON.parse(jsonMatch[0]);
-          setRecommendations(parsed);
-        } else {
-          throw new Error("Could not parse recommendations");
-        }
+        const { recommendations, error: apiError } = await res.json();
+        if (apiError) throw new Error(apiError);
+        setRecommendations(recommendations);
       } catch (err) {
         console.error(err);
         setError("Something went wrong generating recommendations. Please try again.");
@@ -163,21 +144,6 @@ export default function ResultsPage() {
               </p>
             </div>
 
-            {/* Streaming preview */}
-            {streamText.length > 10 && (
-              <div
-                className="w-full max-w-md p-4 rounded-xl text-xs font-mono opacity-40"
-                style={{
-                  background: "rgba(255,255,255,0.03)",
-                  border: "1px solid rgba(255,255,255,0.06)",
-                  color: "#9ca3af",
-                  maxHeight: "80px",
-                  overflow: "hidden",
-                }}
-              >
-                {streamText.slice(-200)}
-              </div>
-            )}
           </div>
         )}
 
