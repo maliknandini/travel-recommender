@@ -41,6 +41,10 @@ export default function ResultsPage() {
           body: JSON.stringify({ preferences, location }),
         });
 
+        if (res.status === 429) {
+          const { error } = await res.json();
+          throw new Error(error ?? "Too many requests. Please try again later.");
+        }
         if (!res.ok) throw new Error("API request failed");
         if (!res.body) throw new Error("No response body");
 
